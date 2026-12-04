@@ -349,7 +349,7 @@ class PlayerActivity : Activity() {
         val duration = currentDuration()
         if (duration <= 0L || seekBar.max <= 0) return 0L
         return ((progress.coerceIn(0, seekBar.max).toDouble() / seekBar.max.toDouble()) *
-            duration.toDouble()).roundToInt().coerceIn(0L, duration)
+            duration.toDouble()).roundToInt().toLong().coerceIn(0L, duration)
     }
 
     private fun currentDuration(): Long =
