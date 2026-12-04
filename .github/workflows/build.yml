@@ -5,48 +5,35 @@ on:
     branches:
       - main
     tags:
-      - v1.0
+      - 'v*'
   pull_request:
     branches:
       - main
 
 concurrency:
   group: android-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
-  actions: write
 
 jobs:
   build:
     name: Build Android APK
     runs-on: ubuntu-latest
     steps:
-      - name: Cancel superseded main runs
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          run_ids="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --branch main --status in_progress --json databaseId --jq '.[].databaseId')"
-          while read -r previous_id; do
-            if [[ -n "$previous_id" && "$previous_id" != "$GITHUB_RUN_ID" ]]; then
-              gh run cancel "$previous_id" --repo "$GITHUB_REPOSITORY" || true
-            fi
-          done <<< "$run_ids"
-
-      # This repository uses Git SHA-256 object format. The stock checkout action
-      # initializes SHA-1 and cannot fetch it, so download the commit archive instead.
+      # This repository uses Git SHA-256 object format. Download the source archive
+      # instead of using actions/checkout, which initializes SHA-1 repositories.
       - name: Download repository source
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/source"
-          curl --fail --location --retry 3 \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/zipball/$GITHUB_SHA" \
+          curl --fail --location --retry 3 \\
+            -H "Authorization: Bearer $GH_TOKEN" \\
+            -H "Accept: application/vnd.github+json" \\
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/zipball/$GITHUB_SHA" \\
             --output "$RUNNER_TEMP/source.zip"
           unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
           source_dir="$(find "$RUNNER_TEMP/source" -mindepth 1 -maxdepth 1 -type d -print -quit)"
@@ -67,6 +54,9 @@ jobs:
       - name: Install Android 36 SDK
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
+      - name: Make Gradle Wrapper executable
+        run: chmod +x ./gradlew
+
       - name: Build debug APK
         run: ./gradlew --no-daemon clean assembleDebug
 
@@ -78,33 +68,10 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Create initial v1.0 tag on first main push
-        id: auto_tag
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh api "/repos/$GITHUB_REPOSITORY/releases/tags/v1.0" >/dev/null 2>&1; then
-            echo "created=false" >> "$GITHUB_OUTPUT"
-          else
-            if gh api "/repos/$GITHUB_REPOSITORY/git/ref/tags/v1.0" >/dev/null 2>&1; then
-              gh api --method PATCH "/repos/$GITHUB_REPOSITORY/git/refs/tags/v1.0" \
-                -f sha="$GITHUB_SHA" \
-                -F force=true
-            else
-              gh api --method POST "/repos/$GITHUB_REPOSITORY/git/refs" \
-                -f ref='refs/tags/v1.0' \
-                -f sha="$GITHUB_SHA"
-            fi
-            echo "created=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Build minified release APK
-        if: startsWith(github.ref, 'refs/tags/') || steps.auto_tag.outputs.created == 'true'
         run: ./gradlew --no-daemon assembleRelease
 
       - name: Upload unsigned release APK artifact
-        if: startsWith(github.ref, 'refs/tags/') || steps.auto_tag.outputs.created == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: app-release-unsigned-apk
@@ -112,16 +79,50 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish v1.0 GitHub Release
-        if: startsWith(github.ref, 'refs/tags/') || steps.auto_tag.outputs.created == 'true'
+      - name: Create annotated v1.0 tag for the release commit
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release-v1.0]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag_object="$(gh api --method POST "/repos/$GITHUB_REPOSITORY/git/tags" \\
+            -f tag='v1.0' \\
+            -f message='Minimal Android Player v1.0' \\
+            -f object="$GITHUB_SHA" \\
+            -f type='commit' \\
+            --jq '.sha')"
+
+          if gh api "/repos/$GITHUB_REPOSITORY/git/ref/tags/v1.0" >/dev/null 2>&1; then
+            gh api --method DELETE "/repos/$GITHUB_REPOSITORY/git/refs/tags/v1.0"
+          fi
+
+          gh api --method POST "/repos/$GITHUB_REPOSITORY/git/refs" \\
+            -f ref='refs/tags/v1.0' \\
+            -f sha="$tag_object"
+
+      - name: Select release tag
+        id: release_tag
+        env:
+          EVENT_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "name=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == refs/heads/main && "$EVENT_COMMIT_MESSAGE" == *"[release-v1.0]"* ]]; then
+            echo "name=v1.0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release
+        if: steps.release_tag.outputs.name != ''
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ github.token }}
-          name: Minimal Android Player v1.0
-          tag_name: v1.0
+          name: Minimal Android Player ${{ steps.release_tag.outputs.name }}
+          tag_name: ${{ steps.release_tag.outputs.name }}
           generate_release_notes: true
+          overwrite_files: true
+          fail_on_unmatched_files: true
           body: |
-            Minimal Android Player v1.0.
+            Minimal Android Player ${{ steps.release_tag.outputs.name }}.
 
             Assets:
             - app-debug.apk: installable CI debug build.

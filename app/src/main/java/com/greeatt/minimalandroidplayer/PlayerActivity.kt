@@ -1,17 +1,20 @@
 package com.greeatt.minimalandroidplayer
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.SeekBar
+import android.widget.TextView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -26,60 +29,96 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import java.security.MessageDigest
+import java.util.Locale
+import kotlin.math.roundToInt
 
-class PlayerActivity : android.app.Activity() {
+class PlayerActivity : Activity() {
 
-    private lateinit var playerRoot: View
     private lateinit var playerView: PlayerView
     private lateinit var controlsOverlay: FrameLayout
     private lateinit var btnExit: ImageButton
     private lateinit var btnRewind: ImageButton
     private lateinit var btnPlayPause: ImageButton
     private lateinit var btnForward: ImageButton
+    private lateinit var seekBar: SeekBar
+    private lateinit var timecode: TextView
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private val hideControlsRunnable = Runnable { hideControls() }
-    private lateinit var resumeStore: ResumeStore
+    private val timelineRunnable = object : Runnable {
+        override fun run() {
+            updateTimeline()
+            uiHandler.postDelayed(this, TIMELINE_UPDATE_MS)
+        }
+    }
 
     private var player: ExoPlayer? = null
     private var streamUri: Uri? = null
+    private var resumeStore: ResumeStore? = null
+    private var isUserSeeking = false
     private var exitHandled = false
 
     companion object {
         private const val RESULT_ACTION = "com.mxtech.intent.result.VIEW"
         private const val CONTROL_TIMEOUT_MS = 3_500L
+        private const val TIMELINE_UPDATE_MS = 500L
         private const val SEEK_INTERVAL_MS = 10_000L
+        private const val FINE_SEEK_INTERVAL_MS = 500L
         private const val COMPLETION_THRESHOLD_MS = 5_000L
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         val uri = intent?.data
         if (uri == null) {
             finish()
             return
         }
+
         streamUri = uri
         resumeStore = ResumeStore(applicationContext)
-
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window.statusBarColor = Color.BLACK
-        window.navigationBarColor = Color.BLACK
         WindowCompat.setDecorFitsSystemWindows(window, false)
-
         setContentView(R.layout.activity_player)
-        playerRoot = findViewById(R.id.playerRoot)
+
         playerView = findViewById(R.id.playerView)
         controlsOverlay = findViewById(R.id.controlsOverlay)
         btnExit = findViewById(R.id.btnExit)
         btnRewind = findViewById(R.id.btnRewind)
         btnPlayPause = findViewById(R.id.btnPlayPause)
         btnForward = findViewById(R.id.btnForward)
+        seekBar = findViewById(R.id.seekBar)
+        timecode = findViewById(R.id.timecode)
 
         configureImmersiveMode()
         configureControls()
         initializePlayer(uri, intent)
+        uiHandler.post(timelineRunnable)
+    }
+
+    override fun onNewIntent(newIntent: Intent) {
+        super.onNewIntent(newIntent)
+        setIntent(newIntent)
+        val uri = newIntent.data
+        if (uri == null) {
+            finish()
+            return
+        }
+
+        streamUri?.let { oldUri ->
+            player?.let { oldPlayer ->
+                resumeStore?.save(oldUri, oldPlayer.currentPosition.coerceAtLeast(0L))
+            }
+        }
+        uiHandler.removeCallbacks(hideControlsRunnable)
+        playerView.player = null
+        player?.release()
+        player = null
+        exitHandled = false
+        isUserSeeking = false
+        streamUri = uri
+        controlsOverlay.visibility = View.GONE
+        initializePlayer(uri, newIntent)
     }
 
     private fun configureImmersiveMode() {
@@ -91,13 +130,11 @@ class PlayerActivity : android.app.Activity() {
 
     private fun configureControls() {
         controlsOverlay.visibility = View.GONE
-        playerRoot.requestFocus()
+        findViewById<View>(R.id.playerRoot).requestFocus()
         playerView.setOnClickListener { toggleControls() }
         controlsOverlay.setOnClickListener { toggleControls() }
 
-        btnExit.setOnClickListener {
-            finishWithResult(endBy = "user")
-        }
+        btnExit.setOnClickListener { finishWithResult("user") }
         btnRewind.setOnClickListener {
             seekBy(-SEEK_INTERVAL_MS)
             scheduleControlsHide()
@@ -110,21 +147,53 @@ class PlayerActivity : android.app.Activity() {
             togglePlayback()
             scheduleControlsHide()
         }
+
+        listOf(btnExit, btnRewind, btnPlayPause, btnForward).forEach { button ->
+            button.setOnFocusChangeListener { view, hasFocus ->
+                view.scaleX = if (hasFocus) 1.06f else 1f
+                view.scaleY = if (hasFocus) 1.06f else 1f
+            }
+        }
+
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                if (fromUser) updateTimecode(progressToPosition(progress))
+            }
+
+            override fun onStartTrackingTouch(bar: SeekBar) {
+                isUserSeeking = true
+                scheduleControlsHide()
+            }
+
+            override fun onStopTrackingTouch(bar: SeekBar) {
+                isUserSeeking = false
+                player?.seekTo(progressToPosition(bar.progress))
+                updateTimeline()
+                scheduleControlsHide()
+            }
+        })
+
+        seekBar.setOnTouchListener { _, event ->
+            if (controlsOverlay.visibility == View.VISIBLE &&
+                (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE)
+            ) scheduleControlsHide()
+            false
+        }
+
         updatePlayPauseIcon()
+        updateTimeline()
     }
 
     private fun initializePlayer(uri: Uri, sourceIntent: Intent) {
         val headers = extractHttpHeaders(sourceIntent)
         val userAgent = headers.entries
             .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
-            ?.value
-            ?: Util.getUserAgent(this, "MinimalAndroidPlayer")
+            ?.value ?: Util.getUserAgent(this, "MinimalAndroidPlayer")
 
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(userAgent)
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(headers)
-
         val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
         val audioAttributes = AudioAttributes.Builder()
@@ -135,10 +204,8 @@ class PlayerActivity : android.app.Activity() {
         val mediaPlayer = ExoPlayer.Builder(this)
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
-
         player = mediaPlayer
         playerView.player = mediaPlayer
-
         mediaPlayer.setAudioAttributes(audioAttributes, true)
         mediaPlayer.setHandleAudioBecomingNoisy(true)
         mediaPlayer.addListener(object : Player.Listener {
@@ -152,64 +219,73 @@ class PlayerActivity : android.app.Activity() {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 updatePlayPauseIcon()
-                if (playbackState == Player.STATE_ENDED) {
-                    finishWithResult(endBy = "playback_completion")
-                }
+                updateTimeline()
+                if (playbackState == Player.STATE_ENDED) finishWithResult("playback_completion")
             }
         })
 
         val itemBuilder = MediaItem.Builder().setUri(uri)
         sourceIntent.type
-            ?.takeIf { it.startsWith("video/") || it.startsWith("audio/") }
+            ?.takeIf { it.startsWith("video/", true) || it.startsWith("audio/", true) }
             ?.let { itemBuilder.setMimeType(it) }
-
         mediaPlayer.setMediaItem(itemBuilder.build())
-        val intentPosition = readIntentPosition(sourceIntent)
-        val startPosition = intentPosition ?: resumeStore.read(uri)
-        if (startPosition != null && startPosition > 0L) {
-            mediaPlayer.seekTo(startPosition)
-        }
+
+        val externalPosition = readIntentPosition(sourceIntent)?.takeIf { it > 0L }
+        val startPosition = externalPosition ?: resumeStore?.read(uri)
+        if (startPosition != null && startPosition > 0L) mediaPlayer.seekTo(startPosition)
         mediaPlayer.prepare()
         mediaPlayer.playWhenReady = true
+        updateTimeline()
     }
 
     private fun extractHttpHeaders(sourceIntent: Intent): Map<String, String> {
         val result = linkedMapOf<String, String>()
-
         fun putHeader(name: String, value: String) {
             val cleanName = name.trim()
             val cleanValue = value.trim()
             if (cleanName.isEmpty() || cleanValue.isEmpty()) return
-            result.keys.firstOrNull { it.equals(cleanName, ignoreCase = true) }
-                ?.let(result::remove)
+            result.keys.firstOrNull { it.equals(cleanName, true) }?.let(result::remove)
             result[cleanName] = cleanValue
         }
-
         fun parseHeaderLine(line: String) {
             val separator = line.indexOf(':')
-            if (separator <= 0) return
-            putHeader(line.substring(0, separator), line.substring(separator + 1))
+            if (separator > 0) putHeader(line.substring(0, separator), line.substring(separator + 1))
+        }
+        fun parseHeaderCollection(values: List<String>) {
+            var index = 0
+            while (index < values.size) {
+                val current = values[index]
+                if (current.contains(':')) {
+                    parseHeaderLine(current)
+                    index++
+                } else if (index + 1 < values.size) {
+                    putHeader(current, values[index + 1])
+                    index += 2
+                } else index++
+            }
         }
 
         val extras = sourceIntent.extras ?: return result
         for (key in extras.keySet()) {
             val value = runCatching { extras.get(key) }.getOrNull() ?: continue
-            when {
-                key.equals("headers", ignoreCase = true) -> {
-                    when (value) {
-                        is Array<*> -> value.filterIsInstance<String>().forEach(::parseHeaderLine)
-                        is Iterable<*> -> value.filterIsInstance<String>().forEach(::parseHeaderLine)
-                        is Map<*, *> -> value.forEach { (name, headerValue) ->
-                            if (name is String && headerValue != null) {
-                                putHeader(name, headerValue.toString())
-                            }
-                        }
-                        is String -> value.lineSequence().forEach(::parseHeaderLine)
+            if (key.equals("headers", true)) {
+                when (value) {
+                    is Array<*> -> parseHeaderCollection(value.filterIsInstance<String>())
+                    is Iterable<*> -> parseHeaderCollection(value.filterIsInstance<String>())
+                    is Map<*, *> -> value.forEach { (name, headerValue) ->
+                        if (name is String && headerValue != null) putHeader(name, headerValue.toString())
                     }
+                    is String -> value.lineSequence().filter { it.isNotBlank() }.forEach(::parseHeaderLine)
                 }
-                key.equals("User-Agent", ignoreCase = true) ||
-                    key.equals("Referer", ignoreCase = true) ||
-                    key.equals("Cookie", ignoreCase = true) -> putHeader(key, value.toString())
+            }
+        }
+        // Direct extras override entries in the headers collection.
+        for (wanted in listOf("User-Agent", "Referer", "Cookie")) {
+            for (key in extras.keySet()) {
+                if (key.equals(wanted, true)) {
+                    val value = runCatching { extras.get(key)?.toString() }.getOrNull()
+                    if (!value.isNullOrBlank()) putHeader(wanted, value)
+                }
             }
         }
         return result
@@ -224,77 +300,137 @@ class PlayerActivity : android.app.Activity() {
                 is String -> value.toLongOrNull()
                 else -> null
             }
-            if (position != null && position >= 0L) return position
+            if (position != null && position > 0L) return position
         }
         return null
     }
 
     private fun togglePlayback() {
-        val currentPlayer = player ?: return
-        if (currentPlayer.playWhenReady) {
-            currentPlayer.pause()
-        } else {
-            currentPlayer.play()
-        }
+        val current = player ?: return
+        if (current.playWhenReady) current.pause() else current.play()
         updatePlayPauseIcon()
     }
 
     private fun updatePlayPauseIcon() {
         if (!::btnPlayPause.isInitialized) return
-        val shouldShowPause = player?.playWhenReady == true
         btnPlayPause.setImageResource(
-            if (shouldShowPause) R.drawable.ic_pause_white else R.drawable.ic_play_white
+            if (player?.playWhenReady == true) R.drawable.ic_pause_white
+            else R.drawable.ic_play_white
         )
     }
 
     private fun seekBy(deltaMs: Long) {
-        val currentPlayer = player ?: return
-        val currentPosition = currentPlayer.currentPosition.coerceAtLeast(0L)
-        val duration = currentPlayer.duration
-        var target = (currentPosition + deltaMs).coerceAtLeast(0L)
-        if (duration != C.TIME_UNSET && duration >= 0L) {
-            target = target.coerceAtMost(duration)
+        val current = player ?: return
+        val duration = current.duration
+        var target = (current.currentPosition.coerceAtLeast(0L) + deltaMs).coerceAtLeast(0L)
+        if (duration != C.TIME_UNSET && duration >= 0L) target = target.coerceAtMost(duration)
+        current.seekTo(target)
+        updateTimeline()
+    }
+
+    private fun updateTimeline() {
+        if (!::seekBar.isInitialized || isUserSeeking) return
+        val duration = currentDuration()
+        val position = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val max = duration.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        seekBar.max = if (duration > 0L) max.coerceAtLeast(1) else 0
+        seekBar.isEnabled = duration > 0L
+        seekBar.progress = positionToProgress(position, duration, seekBar.max)
+        updateTimecode(position, duration)
+    }
+
+    private fun positionToProgress(position: Long, duration: Long, maxProgress: Int): Int {
+        if (duration <= 0L || maxProgress <= 0) return 0
+        return ((position.coerceIn(0L, duration).toDouble() / duration.toDouble()) *
+            maxProgress.toDouble()).roundToInt().coerceIn(0, maxProgress)
+    }
+
+    private fun progressToPosition(progress: Int): Long {
+        val duration = currentDuration()
+        if (duration <= 0L || seekBar.max <= 0) return 0L
+        return ((progress.coerceIn(0, seekBar.max).toDouble() / seekBar.max.toDouble()) *
+            duration.toDouble()).roundToInt().coerceIn(0L, duration)
+    }
+
+    private fun currentDuration(): Long =
+        player?.duration?.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+
+    private fun updateTimecode(positionMs: Long, durationMs: Long = currentDuration()) {
+        val hours = durationMs >= 3_600_000L
+        timecode.text = formatTime(positionMs, hours) + " / " + formatTime(durationMs, hours)
+    }
+
+    private fun formatTime(timeMs: Long, showHours: Boolean): String {
+        val totalSeconds = timeMs.coerceAtLeast(0L) / 1_000L
+        val seconds = totalSeconds % 60L
+        val minutes = (totalSeconds / 60L) % 60L
+        return if (showHours) {
+            String.format(Locale.US, "%d:%02d:%02d", totalSeconds / 3_600L, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%02d:%02d", totalSeconds / 60L, seconds)
         }
-        currentPlayer.seekTo(target)
     }
 
     private fun toggleControls() {
-        if (controlsOverlay.visibility == View.VISIBLE) {
-            hideControls()
-        } else {
-            showControls(focusPlayPause = true)
-        }
+        if (controlsOverlay.visibility == View.VISIBLE) hideControls() else showControls()
     }
 
-    private fun showControls(focusPlayPause: Boolean) {
+    private fun showControls() {
         controlsOverlay.visibility = View.VISIBLE
-        if (focusPlayPause) btnPlayPause.requestFocus()
+        btnPlayPause.requestFocus()
         scheduleControlsHide()
     }
 
     private fun scheduleControlsHide() {
         uiHandler.removeCallbacks(hideControlsRunnable)
-        uiHandler.postDelayed(hideControlsRunnable, CONTROL_TIMEOUT_MS)
+        if (::controlsOverlay.isInitialized && controlsOverlay.visibility == View.VISIBLE) {
+            uiHandler.postDelayed(hideControlsRunnable, CONTROL_TIMEOUT_MS)
+        }
     }
 
     private fun hideControls() {
         uiHandler.removeCallbacks(hideControlsRunnable)
-        if (::controlsOverlay.isInitialized) {
-            controlsOverlay.visibility = View.GONE
-            playerRoot.requestFocus()
+        if (!::controlsOverlay.isInitialized || controlsOverlay.visibility != View.VISIBLE) return
+        if (isUserSeeking) {
+            scheduleControlsHide()
+            return
         }
+        controlsOverlay.visibility = View.GONE
+        findViewById<View>(R.id.playerRoot).requestFocus()
     }
 
     private fun handleBackAction() {
-        if (controlsOverlay.visibility == View.VISIBLE) {
-            hideControls()
-        } else {
-            finishWithResult(endBy = "user")
-        }
+        if (controlsOverlay.visibility == View.VISIBLE) hideControls() else finishWithResult("user")
     }
 
-    override fun onBackPressed() {
-        handleBackAction()
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (::controlsOverlay.isInitialized && controlsOverlay.visibility == View.VISIBLE &&
+            (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE)
+        ) scheduleControlsHide()
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::controlsOverlay.isInitialized && controlsOverlay.visibility == View.VISIBLE &&
+            event.action == KeyEvent.ACTION_DOWN
+        ) {
+            scheduleControlsHide()
+            if (currentFocus === seekBar &&
+                (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
+            ) {
+                val delta = if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                    -FINE_SEEK_INTERVAL_MS
+                } else FINE_SEEK_INTERVAL_MS
+                val next = (progressToPosition(seekBar.progress) + delta)
+                    .coerceIn(0L, currentDuration())
+                seekBar.progress = positionToProgress(next, currentDuration(), seekBar.max)
+                player?.seekTo(next)
+                updateTimecode(next)
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -303,7 +439,7 @@ class PlayerActivity : android.app.Activity() {
             KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                 if (controlsOverlay.visibility != View.VISIBLE) {
-                    showControls(focusPlayPause = true)
+                    showControls()
                     return true
                 }
             }
@@ -319,22 +455,41 @@ class PlayerActivity : android.app.Activity() {
                     return true
                 }
             }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (controlsOverlay.visibility == View.VISIBLE &&
+                    (currentFocus === btnRewind || currentFocus === btnPlayPause ||
+                        currentFocus === btnForward)
+                ) {
+                    seekBar.requestFocus()
+                    scheduleControlsHide()
+                    return true
+                }
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                if (controlsOverlay.visibility == View.VISIBLE && currentFocus === seekBar) {
+                    btnPlayPause.requestFocus()
+                    scheduleControlsHide()
+                    return true
+                }
+            }
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                 togglePlayback()
+                scheduleControlsHide()
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PLAY -> {
                 player?.play()
                 updatePlayPauseIcon()
+                scheduleControlsHide()
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PAUSE -> {
                 player?.pause()
                 updatePlayPauseIcon()
+                scheduleControlsHide()
                 return true
             }
-            KeyEvent.KEYCODE_BACK,
-            KeyEvent.KEYCODE_ESCAPE -> {
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
                 handleBackAction()
                 return true
             }
@@ -342,18 +497,19 @@ class PlayerActivity : android.app.Activity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        handleBackAction()
+    }
+
     override fun onPause() {
-        if (::resumeStore.isInitialized && streamUri != null && !exitHandled) {
-            persistAndSetResult("user")
-        }
+        if (!exitHandled && streamUri != null) persistAndSetResult("user")
         super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && ::controlsOverlay.isInitialized) {
-            configureImmersiveMode()
-        }
+        if (hasFocus && ::controlsOverlay.isInitialized) configureImmersiveMode()
     }
 
     private fun finishWithResult(endBy: String) {
@@ -365,36 +521,32 @@ class PlayerActivity : android.app.Activity() {
 
     private fun persistAndSetResult(endBy: String) {
         val uri = streamUri ?: return
-        val currentPlayer = player
-        val position = currentPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        val rawDuration = currentPlayer?.duration ?: C.TIME_UNSET
+        val current = player
+        val position = current?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val rawDuration = current?.duration ?: C.TIME_UNSET
         val duration = if (rawDuration >= 0L && rawDuration != C.TIME_UNSET) rawDuration else 0L
+        val remaining = if (duration > 0L) duration - position else Long.MAX_VALUE
 
-        if (endBy == "playback_completion" ||
-            (duration > 0L && duration - position <= COMPLETION_THRESHOLD_MS)
-        ) {
-            resumeStore.remove(uri)
+        if (endBy == "playback_completion" || remaining <= COMPLETION_THRESHOLD_MS) {
+            resumeStore?.remove(uri)
         } else {
-            resumeStore.save(uri, position)
+            resumeStore?.save(uri, position)
         }
 
-        val resultIntent = Intent(RESULT_ACTION)
+        val result = Intent(RESULT_ACTION)
             .putExtra("position", position.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             .putExtra("duration", duration.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             .putExtra("end_by", endBy)
-        setResult(RESULT_OK, resultIntent)
+        setResult(Activity.RESULT_OK, result)
     }
 
     override fun onDestroy() {
         uiHandler.removeCallbacksAndMessages(null)
-        playerViewOrNull()?.player = null
+        if (::playerView.isInitialized) playerView.player = null
         player?.release()
         player = null
         super.onDestroy()
     }
-
-    private fun playerViewOrNull(): PlayerView? =
-        if (::playerView.isInitialized) playerView else null
 
     private class ResumeStore(context: Context) {
         private val preferences = context.getSharedPreferences(
@@ -402,16 +554,45 @@ class PlayerActivity : android.app.Activity() {
             Context.MODE_PRIVATE
         )
 
-        private fun key(uri: Uri): String {
+        private fun canonicalUri(uri: Uri): String = runCatching {
+            val transient = setOf(
+                "token", "auth", "auth_token", "access_token", "authorization",
+                "signature", "sig", "expires", "expiry", "exp", "jwt", "session",
+                "sessionid", "hdnea", "hdnts", "policy", "key-pair-id"
+            )
+            val builder = uri.buildUpon().clearQuery().fragment(null)
+            uri.queryParameterNames.forEach { name ->
+                val lower = name.lowercase(Locale.ROOT)
+                if (lower !in transient && !lower.startsWith("x-amz-") &&
+                    !lower.startsWith("x-goog-")
+                ) {
+                    uri.getQueryParameters(name).forEach { value ->
+                        builder.appendQueryParameter(name, value)
+                    }
+                }
+            }
+            builder.build().toString()
+        }.getOrDefault(uri.toString())
+
+        private fun key(value: String): String {
             val digest = MessageDigest.getInstance("SHA-256")
-                .digest(uri.toString().toByteArray(Charsets.UTF_8))
-            val encoded = digest.joinToString("") { byte -> "%02x".format(byte) }
-            return "stream_$encoded"
+                .digest(value.toByteArray(Charsets.UTF_8))
+            return "stream_" + digest.joinToString("") { byte -> "%02x".format(byte) }
         }
 
+        private fun lookupKeys(uri: Uri): List<String> =
+            listOf(key(canonicalUri(uri)), key(uri.toString())).distinct()
+
         fun read(uri: Uri): Long? {
-            val value = preferences.getString(key(uri), null) ?: return null
-            return value.substringBefore('|').toLongOrNull()?.takeIf { it >= 0L }
+            for (entryKey in lookupKeys(uri)) {
+                val raw = preferences.getString(entryKey, null) ?: continue
+                val position = raw.substringBefore('|').toLongOrNull()?.takeIf { it > 0L } ?: continue
+                preferences.edit()
+                    .putString(entryKey, position.toString() + "|" + System.currentTimeMillis())
+                    .apply()
+                return position
+            }
+            return null
         }
 
         fun save(uri: Uri, positionMs: Long) {
@@ -420,31 +601,29 @@ class PlayerActivity : android.app.Activity() {
                 return
             }
             preferences.edit()
-                .putString(key(uri), positionMs.toString() + "|" + System.currentTimeMillis())
+                .putString(
+                    key(canonicalUri(uri)),
+                    positionMs.toString() + "|" + System.currentTimeMillis()
+                )
                 .apply()
             pruneOldEntries()
         }
 
         fun remove(uri: Uri) {
-            preferences.edit().remove(key(uri)).apply()
+            val editor = preferences.edit()
+            lookupKeys(uri).forEach(editor::remove)
+            editor.apply()
         }
 
         private fun pruneOldEntries() {
             val entries = preferences.all.mapNotNull { (name, rawValue) ->
-                if (!name.startsWith("stream_") || rawValue !is String) {
-                    null
-                } else {
-                    val updatedAt = rawValue.substringAfter('|', "0").toLongOrNull() ?: 0L
-                    name to updatedAt
-                }
+                if (!name.startsWith("stream_") || rawValue !is String) null
+                else name to (rawValue.substringAfter('|', "0").toLongOrNull() ?: 0L)
             }
-            val excessCount = entries.size - MAX_ENTRIES
-            if (excessCount <= 0) return
-
+            val excess = entries.size - MAX_ENTRIES
+            if (excess <= 0) return
             val editor = preferences.edit()
-            entries.sortedBy { it.second }
-                .take(excessCount)
-                .forEach { (name, _) -> editor.remove(name) }
+            entries.sortedBy { it.second }.take(excess).forEach { (name, _) -> editor.remove(name) }
             editor.apply()
         }
 

@@ -1,45 +1,46 @@
 # Minimal Android Player
 
-A lightweight external video and audio player for Android phones and Android TV, built with Kotlin and AndroidX Media3 (ExoPlayer).
+A lightweight external audio/video player for Android phones and Android TV. The app has no library or in-app home screen: it only opens media delivered through Intent.ACTION_VIEW.
 
 ## Features
 
-- Handles `ACTION_VIEW` intents for HTTP, HTTPS, content, file and RTSP URIs.
-- Registers MIME filters for `video/*` and `audio/*`, plus common stream and container suffixes.
-- HLS, DASH and progressive playback through Media3.
-- Minimal, auto-hiding controls: rewind 10 seconds, play/pause, forward 10 seconds and exit.
-- Android TV remote support, including direct DPAD seeking and media play/pause.
-- Resume positions stored locally (up to 200 recent streams).
-- MX Player-compatible result intent with `position`, `duration` and `end_by`.
-- For HTTP(S), forwards incoming `headers`, `User-Agent`, `Referer` and `Cookie` intent extras.
-- Immersive playback, screen-on behavior, automatic audio-focus handling and noisy-route pause.
+- URI schemes: http, https, content, file, and rtsp.
+- MIME types: video/* and audio/*; common suffixes include .m3u8, .mpd, .mp4, .mkv, .avi, and .ts.
+- HLS, DASH, RTSP, and progressive playback through AndroidX Media3.
+- Immersive full-screen video with FIT scaling and screen-on behavior.
+- Five visible control elements only: exit, rewind 10s, play/pause, forward 10s, and a compact timeline/timecode panel.
+- Touch and Android TV D-Pad controls. Hidden controls support blind 10-second left/right seeking and media play/pause; the visible timeline supports fine 500ms D-Pad seeking.
+- Local resume positions with LRU pruning to 200 recent media URIs. Temporary authorization query parameters are omitted from the preferred storage key, with the full URI retained as a fallback lookup.
+- MX Player-compatible result intent: com.mxtech.intent.result.VIEW, with integer position and duration values in milliseconds and end_by.
+- HTTP headers accept alternating headers string arrays/lists (name, value, name, value), Name: value lines, maps, and individual User-Agent, Referer, and Cookie extras.
 
 ## Build
 
 Requirements: JDK 17 and Android SDK platform 36.
 
-```bash
-./gradlew assembleDebug
-./gradlew assembleRelease
-```
+    ./gradlew assembleDebug
+    ./gradlew assembleRelease
 
-Debug APK: `app/build/outputs/apk/debug/app-debug.apk`.
+Debug APK: app/build/outputs/apk/debug/app-debug.apk.
 
-Release shrinking is enabled. A release APK built locally without a signing configuration is unsigned; sign it with your own private release keystore before distribution. Never commit signing keys or passwords.
+Release minification and resource shrinking are enabled. The release variant built by CI is unsigned; sign it with your own private keystore before production distribution. Never commit signing keys or passwords.
 
-## Integration
+The checked-in Gradle Wrapper uses Gradle 8.14.8 and includes its binary wrapper JAR. The Android Gradle Plugin and Kotlin plugin versions are pinned in the root build script.
 
-Launch the activity with `Intent.ACTION_VIEW` and a stream URI. You may set a video/audio MIME type and pass optional extras:
+## Integrator contract
 
-- `position` or `extra_position`: starting position in milliseconds (Int or Long).
-- `headers`: string array/list of `Name: value` lines.
-- `User-Agent`, `Referer`, `Cookie`: individual HTTP request headers.
+Start PlayerActivity with Intent.ACTION_VIEW and a media URI. Optionally add a video/* or audio/* MIME type, a position or extra_position extra (Int/Long, milliseconds), and HTTP request headers.
 
-On exit or playback completion, the activity returns `RESULT_OK` with action `com.mxtech.intent.result.VIEW` and extras `position` (Int, ms), `duration` (Int, ms), and `end_by` (`user` or `playback_completion`).
+On manual exit, activity pause, or playback completion, the activity sets RESULT_OK with action com.mxtech.intent.result.VIEW and these extras:
+
+- position: current position in milliseconds, as an Int.
+- duration: total duration in milliseconds, as an Int (zero when unknown).
+- end_by: user or playback_completion.
+
+Opening the launcher icon without a URI immediately finishes without inflating the player UI.
 
 ## Notes
 
 - Supported codecs and containers depend on the Android device's platform decoders. AVI support is device/codec dependent.
-- RTSP servers and transports vary. HTTP request headers are intended for HTTP(S) sources and are not applied to RTSP.
-- The app is an external playback target and intentionally has no standalone launcher UI.
+- HTTP request headers apply to HTTP(S) sources; RTSP uses its own transport.
 - The repository does not include a release signing key.

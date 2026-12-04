@@ -33,8 +33,8 @@
             android:layout_width="52dp"
             android:layout_height="52dp"
             android:layout_gravity="top|start"
-            android:layout_marginStart="16dp"
-            android:layout_marginTop="16dp"
+            android:layout_marginStart="18dp"
+            android:layout_marginTop="18dp"
             android:background="@android:color/transparent"
             android:contentDescription="@string/exit_player"
             android:elevation="6dp"
@@ -46,6 +46,7 @@
             android:tint="@android:color/white" />
 
         <LinearLayout
+            android:id="@+id/centerControls"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
@@ -93,6 +94,51 @@
                 android:src="@drawable/ic_forward_10_white"
                 android:stateListAnimator="@null"
                 android:tint="@android:color/white" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/bottomPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:layout_marginStart="22dp"
+            android:layout_marginEnd="22dp"
+            android:layout_marginBottom="20dp"
+            android:background="#44000000"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="12dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="4dp">
+
+            <SeekBar
+                android:id="@+id/seekBar"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:contentDescription="@string/timeline"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:max="0"
+                android:progress="0"
+                android:progressBackgroundTint="#77FFFFFF"
+                android:progressTint="#FFFFFFFF"
+                android:splitTrack="false"
+                android:thumbTint="#FFFFFFFF" />
+
+            <TextView
+                android:id="@+id/timecode"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:fontFamily="monospace"
+                android:minWidth="104dp"
+                android:gravity="center_vertical|end"
+                android:text="00:00 / 00:00"
+                android:textColor="#FFFFFFFF"
+                android:textSize="13sp"
+                android:importantForAccessibility="yes" />
         </LinearLayout>
     </FrameLayout>
 </FrameLayout>
