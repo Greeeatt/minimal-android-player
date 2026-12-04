@@ -30,11 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/source"
-          curl --fail --location --retry 3 \\
-            -H "Authorization: Bearer $GH_TOKEN" \\
-            -H "Accept: application/vnd.github+json" \\
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/zipball/$GITHUB_SHA" \\
-            --output "$RUNNER_TEMP/source.zip"
+          curl --fail --location --retry 3 --url "https://api.github.com/repos/$GITHUB_REPOSITORY/zipball/$GITHUB_SHA" -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" --output "$RUNNER_TEMP/source.zip"
           unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
           source_dir="$(find "$RUNNER_TEMP/source" -mindepth 1 -maxdepth 1 -type d -print -quit)"
           test -n "$source_dir"
@@ -85,20 +81,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag_object="$(gh api --method POST "/repos/$GITHUB_REPOSITORY/git/tags" \\
-            -f tag='v1.0' \\
-            -f message='Minimal Android Player v1.0' \\
-            -f object="$GITHUB_SHA" \\
-            -f type='commit' \\
-            --jq '.sha')"
-
+          tag_object="$(gh api --method POST "/repos/$GITHUB_REPOSITORY/git/tags" -f tag='v1.0' -f message='Minimal Android Player v1.0' -f object="$GITHUB_SHA" -f type='commit' --jq '.sha')"
           if gh api "/repos/$GITHUB_REPOSITORY/git/ref/tags/v1.0" >/dev/null 2>&1; then
             gh api --method DELETE "/repos/$GITHUB_REPOSITORY/git/refs/tags/v1.0"
           fi
-
-          gh api --method POST "/repos/$GITHUB_REPOSITORY/git/refs" \\
-            -f ref='refs/tags/v1.0' \\
-            -f sha="$tag_object"
+          gh api --method POST "/repos/$GITHUB_REPOSITORY/git/refs" -f ref='refs/tags/v1.0' -f sha="$tag_object"
 
       - name: Select release tag
         id: release_tag
@@ -106,7 +93,7 @@ jobs:
           EVENT_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            echo "name=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+            echo "name=$(basename "$GITHUB_REF")" >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_REF" == refs/heads/main && "$EVENT_COMMIT_MESSAGE" == *"[release-v1.0]"* ]]; then
             echo "name=v1.0" >> "$GITHUB_OUTPUT"
           fi
