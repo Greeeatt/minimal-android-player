@@ -10,14 +10,31 @@ on:
     branches:
       - main
 
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
+  actions: write
 
 jobs:
   build:
     name: Build Android APK
     runs-on: ubuntu-latest
     steps:
+      - name: Cancel superseded main runs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_ids="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --branch main --status in_progress --json databaseId --jq '.[].databaseId')"
+          while read -r previous_id; do
+            if [[ -n "$previous_id" && "$previous_id" != "$GITHUB_RUN_ID" ]]; then
+              gh run cancel "$previous_id" --repo "$GITHUB_REPOSITORY" || true
+            fi
+          done <<< "$run_ids"
+
       # This repository uses Git SHA-256 object format. The stock checkout action
       # initializes SHA-1 and cannot fetch it, so download the commit archive instead.
       - name: Download repository source
@@ -67,12 +84,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh api "/repos/$GITHUB_REPOSITORY/git/ref/tags/v1.0" >/dev/null 2>&1; then
+          if gh api "/repos/$GITHUB_REPOSITORY/releases/tags/v1.0" >/dev/null 2>&1; then
             echo "created=false" >> "$GITHUB_OUTPUT"
           else
-            gh api --method POST "/repos/$GITHUB_REPOSITORY/git/refs" \
-              -f ref='refs/tags/v1.0' \
-              -f sha="$GITHUB_SHA"
+            if gh api "/repos/$GITHUB_REPOSITORY/git/ref/tags/v1.0" >/dev/null 2>&1; then
+              gh api --method PATCH "/repos/$GITHUB_REPOSITORY/git/refs/tags/v1.0" \
+                -f sha="$GITHUB_SHA" \
+                -F force=true
+            else
+              gh api --method POST "/repos/$GITHUB_REPOSITORY/git/refs" \
+                -f ref='refs/tags/v1.0' \
+                -f sha="$GITHUB_SHA"
+            fi
             echo "created=true" >> "$GITHUB_OUTPUT"
           fi
 
