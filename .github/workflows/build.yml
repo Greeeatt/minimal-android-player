@@ -47,12 +47,26 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Build minified release APK on v1.0 tag
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+      - name: Create initial v1.0 tag on first main push
+        id: auto_tag
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          if git ls-remote --exit-code --tags origin refs/tags/v1.0 >/dev/null 2>&1; then
+            echo "created=false" >> "$GITHUB_OUTPUT"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a v1.0 -m "Minimal Android Player v1.0" "$GITHUB_SHA"
+            git push origin refs/tags/v1.0
+            echo "created=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build minified release APK
+        if: startsWith(github.ref, 'refs/tags/') || steps.auto_tag.outputs.created == 'true'
         run: ./gradlew --no-daemon assembleRelease
 
       - name: Upload unsigned release APK artifact
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || steps.auto_tag.outputs.created == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: app-release-unsigned-apk
@@ -61,9 +75,10 @@ jobs:
           retention-days: 30
 
       - name: Publish v1.0 GitHub Release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || steps.auto_tag.outputs.created == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          token: ${{ github.token }}
           name: Minimal Android Player v1.0
           tag_name: v1.0
           generate_release_notes: true
