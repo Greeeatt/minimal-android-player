@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,6 +12,8 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.SeekBar
@@ -30,7 +33,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import java.security.MessageDigest
 import java.util.Locale
-import kotlin.math.roundToInt
 
 class PlayerActivity : Activity() {
 
@@ -57,6 +59,7 @@ class PlayerActivity : Activity() {
     private var resumeStore: ResumeStore? = null
     private var isUserSeeking = false
     private var exitHandled = false
+    private var backInvokedCallback: OnBackInvokedCallback? = null
 
     companion object {
         private const val RESULT_ACTION = "com.mxtech.intent.result.VIEW"
@@ -91,9 +94,9 @@ class PlayerActivity : Activity() {
         timecode = findViewById(R.id.timecode)
 
         configureImmersiveMode()
+        configureBackHandling()
         configureControls()
         initializePlayer(uri, intent)
-        uiHandler.post(timelineRunnable)
     }
 
     override fun onNewIntent(newIntent: Intent) {
@@ -107,9 +110,19 @@ class PlayerActivity : Activity() {
 
         streamUri?.let { oldUri ->
             player?.let { oldPlayer ->
-                resumeStore?.save(oldUri, oldPlayer.currentPosition.coerceAtLeast(0L))
+                val oldPosition = oldPlayer.currentPosition.coerceAtLeast(0L)
+                val rawDuration = oldPlayer.duration
+                val oldDuration = if (rawDuration >= 0L && rawDuration != C.TIME_UNSET) {
+                    rawDuration
+                } else {
+                    0L
+                }
+                if (oldPosition > 0L || oldPlayer.playbackState == Player.STATE_ENDED) {
+                    updateResumePosition(oldUri, oldPosition, oldDuration)
+                }
             }
         }
+        setResult(Activity.RESULT_CANCELED)
         uiHandler.removeCallbacks(hideControlsRunnable)
         playerView.player = null
         player?.release()
@@ -119,6 +132,17 @@ class PlayerActivity : Activity() {
         streamUri = uri
         controlsOverlay.visibility = View.GONE
         initializePlayer(uri, newIntent)
+    }
+
+    private fun configureBackHandling() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+
+        val callback = OnBackInvokedCallback { handleBackAction() }
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(
+            OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+            callback
+        )
+        backInvokedCallback = callback
     }
 
     private fun configureImmersiveMode() {
@@ -339,36 +363,17 @@ class PlayerActivity : Activity() {
         updateTimecode(position, duration)
     }
 
-    private fun positionToProgress(position: Long, duration: Long, maxProgress: Int): Int {
-        if (duration <= 0L || maxProgress <= 0) return 0
-        return ((position.coerceIn(0L, duration).toDouble() / duration.toDouble()) *
-            maxProgress.toDouble()).roundToInt().coerceIn(0, maxProgress)
-    }
+    private fun positionToProgress(position: Long, duration: Long, maxProgress: Int): Int =
+        PlaybackTimeline.progressFor(position, duration, maxProgress)
 
-    private fun progressToPosition(progress: Int): Long {
-        val duration = currentDuration()
-        if (duration <= 0L || seekBar.max <= 0) return 0L
-        return ((progress.coerceIn(0, seekBar.max).toDouble() / seekBar.max.toDouble()) *
-            duration.toDouble()).roundToInt().toLong().coerceIn(0L, duration)
-    }
+    private fun progressToPosition(progress: Int): Long =
+        PlaybackTimeline.positionFor(progress, currentDuration(), seekBar.max)
 
     private fun currentDuration(): Long =
         player?.duration?.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
 
     private fun updateTimecode(positionMs: Long, durationMs: Long = currentDuration()) {
-        val hours = durationMs >= 3_600_000L
-        timecode.text = formatTime(positionMs, hours) + " / " + formatTime(durationMs, hours)
-    }
-
-    private fun formatTime(timeMs: Long, showHours: Boolean): String {
-        val totalSeconds = timeMs.coerceAtLeast(0L) / 1_000L
-        val seconds = totalSeconds % 60L
-        val minutes = (totalSeconds / 60L) % 60L
-        return if (showHours) {
-            String.format(Locale.US, "%d:%02d:%02d", totalSeconds / 3_600L, minutes, seconds)
-        } else {
-            String.format(Locale.US, "%02d:%02d", totalSeconds / 60L, seconds)
-        }
+        timecode.text = PlaybackTimeline.formatTimecode(positionMs, durationMs)
     }
 
     private fun toggleControls() {
@@ -489,7 +494,13 @@ class PlayerActivity : Activity() {
                 scheduleControlsHide()
                 return true
             }
-            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+            KeyEvent.KEYCODE_BACK -> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                    handleBackAction()
+                    return true
+                }
+            }
+            KeyEvent.KEYCODE_ESCAPE -> {
                 handleBackAction()
                 return true
             }
@@ -499,10 +510,26 @@ class PlayerActivity : Activity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        handleBackAction()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            handleBackAction()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::seekBar.isInitialized) {
+            uiHandler.removeCallbacks(timelineRunnable)
+            updateTimeline()
+            uiHandler.post(timelineRunnable)
+            if (controlsOverlay.visibility == View.VISIBLE) scheduleControlsHide()
+        }
     }
 
     override fun onPause() {
+        uiHandler.removeCallbacks(timelineRunnable)
+        uiHandler.removeCallbacks(hideControlsRunnable)
         if (!exitHandled && streamUri != null) persistAndSetResult("user")
         super.onPause()
     }
@@ -519,18 +546,33 @@ class PlayerActivity : Activity() {
         finish()
     }
 
+    private fun updateResumePosition(uri: Uri, positionMs: Long, durationMs: Long) {
+        // A zero position can be a pending initial seek; preserve any saved position.
+        if (positionMs <= 0L) return
+
+        val remaining = if (durationMs > 0L) {
+            (durationMs - positionMs).coerceAtLeast(0L)
+        } else {
+            Long.MAX_VALUE
+        }
+
+        if (durationMs > 0L && remaining <= COMPLETION_THRESHOLD_MS) {
+            resumeStore?.remove(uri)
+        } else {
+            resumeStore?.save(uri, positionMs)
+        }
+    }
+
     private fun persistAndSetResult(endBy: String) {
         val uri = streamUri ?: return
         val current = player
         val position = current?.currentPosition?.coerceAtLeast(0L) ?: 0L
         val rawDuration = current?.duration ?: C.TIME_UNSET
         val duration = if (rawDuration >= 0L && rawDuration != C.TIME_UNSET) rawDuration else 0L
-        val remaining = if (duration > 0L) duration - position else Long.MAX_VALUE
-
-        if (endBy == "playback_completion" || remaining <= COMPLETION_THRESHOLD_MS) {
+        if (endBy == "playback_completion") {
             resumeStore?.remove(uri)
         } else {
-            resumeStore?.save(uri, position)
+            updateResumePosition(uri, position, duration)
         }
 
         val result = Intent(RESULT_ACTION)
@@ -542,6 +584,12 @@ class PlayerActivity : Activity() {
 
     override fun onDestroy() {
         uiHandler.removeCallbacksAndMessages(null)
+        backInvokedCallback?.let { callback ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback)
+            }
+        }
+        backInvokedCallback = null
         if (::playerView.isInitialized) playerView.player = null
         player?.release()
         player = null
@@ -556,16 +604,22 @@ class PlayerActivity : Activity() {
 
         private fun canonicalUri(uri: Uri): String = runCatching {
             val transient = setOf(
-                "token", "auth", "auth_token", "access_token", "authorization",
-                "signature", "sig", "expires", "expiry", "exp", "jwt", "session",
-                "sessionid", "hdnea", "hdnts", "policy", "key-pair-id"
+                "token", "auth", "auth_token", "access_token", "refresh_token",
+                "authorization", "signature", "sig", "expires", "expires_at",
+                "expiry", "exp", "jwt", "session", "sessionid", "session_id",
+                "session_token", "hdnea", "hdnts", "policy", "key-pair-id",
+                "awsaccesskeyid", "googleaccessid"
             )
             val builder = uri.buildUpon().clearQuery().fragment(null)
             uri.queryParameterNames.forEach { name ->
                 val lower = name.lowercase(Locale.ROOT)
-                if (lower !in transient && !lower.startsWith("x-amz-") &&
-                    !lower.startsWith("x-goog-")
-                ) {
+                val isTransient = lower in transient ||
+                    lower.contains("token") ||
+                    lower.contains("signature") ||
+                    lower.contains("expires") ||
+                    lower.startsWith("x-amz-") ||
+                    lower.startsWith("x-goog-")
+                if (!isTransient) {
                     uri.getQueryParameters(name).forEach { value ->
                         builder.appendQueryParameter(name, value)
                     }
@@ -600,12 +654,15 @@ class PlayerActivity : Activity() {
                 remove(uri)
                 return
             }
-            preferences.edit()
+            val canonicalKey = key(canonicalUri(uri))
+            val fullUriKey = key(uri.toString())
+            val editor = preferences.edit()
                 .putString(
-                    key(canonicalUri(uri)),
+                    canonicalKey,
                     positionMs.toString() + "|" + System.currentTimeMillis()
                 )
-                .apply()
+            if (fullUriKey != canonicalKey) editor.remove(fullUriKey)
+            editor.apply()
             pruneOldEntries()
         }
 

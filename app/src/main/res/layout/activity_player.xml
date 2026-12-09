@@ -28,14 +28,14 @@
         android:focusable="false"
         android:visibility="gone">
 
-        <ImageButton
+        
             android:id="@+id/btnExit"
             android:layout_width="52dp"
             android:layout_height="52dp"
             android:layout_gravity="top|start"
             android:layout_marginStart="18dp"
             android:layout_marginTop="18dp"
-            android:background="@android:color/transparent"
+            android:background="@drawable/control_button_background"
             android:contentDescription="@string/exit_player"
             android:elevation="6dp"
             android:focusable="true"
@@ -57,7 +57,7 @@
                 android:id="@+id/btnRewind"
                 android:layout_width="64dp"
                 android:layout_height="64dp"
-                android:background="@android:color/transparent"
+                android:background="@drawable/control_button_background"
                 android:contentDescription="@string/rewind_10"
                 android:elevation="6dp"
                 android:focusable="true"
@@ -71,7 +71,7 @@
                 android:id="@+id/btnPlayPause"
                 android:layout_width="76dp"
                 android:layout_height="76dp"
-                android:background="@android:color/transparent"
+                android:background="@drawable/control_button_background"
                 android:contentDescription="@string/play_pause"
                 android:elevation="8dp"
                 android:focusable="true"
@@ -85,7 +85,7 @@
                 android:id="@+id/btnForward"
                 android:layout_width="64dp"
                 android:layout_height="64dp"
-                android:background="@android:color/transparent"
+                android:background="@drawable/control_button_background"
                 android:contentDescription="@string/forward_10"
                 android:elevation="6dp"
                 android:focusable="true"
@@ -138,6 +138,10 @@
                 android:text="00:00 / 00:00"
                 android:textColor="#FFFFFFFF"
                 android:textSize="13sp"
+                android:shadowColor="#CC000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="3"
                 android:importantForAccessibility="yes" />
         </LinearLayout>
     </FrameLayout>

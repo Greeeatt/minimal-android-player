@@ -5,7 +5,7 @@ A lightweight external audio/video player for Android phones and Android TV. The
 ## Features
 
 - URI schemes: http, https, content, file, and rtsp.
-- MIME types: video/* and audio/*; common suffixes include .m3u8, .mpd, .mp4, .mkv, .avi, and .ts.
+- MIME types: video/* and audio/*; intent filters recognize .m3u8, .mpd, .mp4, .mkv, .avi, and .ts. AVI is accepted as an external URI, but its container is not natively extracted by stock Media3.
 - HLS, DASH, RTSP, and progressive playback through AndroidX Media3.
 - Immersive full-screen video with FIT scaling and screen-on behavior.
 - Five visible control elements only: exit, rewind 10s, play/pause, forward 10s, and a compact timeline/timecode panel.
@@ -41,6 +41,7 @@ Opening the launcher icon without a URI immediately finishes without inflating t
 
 ## Notes
 
-- Supported codecs and containers depend on the Android device's platform decoders. AVI support is device/codec dependent.
+- MP4, Matroska/WebM and MPEG-TS playback depends on compatible sample codecs on the device. Stock Media3 does not include an AVI extractor; AVI playback requires a separate decoder/extension or server-side remuxing.
 - HTTP request headers apply to HTTP(S) sources; RTSP uses its own transport.
+- Predictive Back is handled on Android 13 and newer; older versions use the legacy Back callback.
 - The repository does not include a release signing key.
